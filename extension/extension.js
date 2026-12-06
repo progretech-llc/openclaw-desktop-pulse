@@ -1,15 +1,21 @@
-import Clutter from 'gi://Clutter';
 import GLib from 'gi://GLib';
 import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+import {normalizeFrame, ringVisual} from './presence.js';
 
 const FRAME = GLib.build_filenamev([GLib.get_user_runtime_dir(), 'openclaw-desktop-pulse', 'frame.json']);
-const COLOR = /^#[0-9a-fA-F]{6}$/;
+
 
 export default class OpenClawDesktopPulse extends Extension {
     enable() {
         this._phase = 0;
+        this._animateEnabled = true;
+        const config = GLib.build_filenamev([GLib.get_user_config_dir(), 'openclaw-desktop-pulse', 'settings.json']);
+        try {
+            const [ok, bytes] = GLib.file_get_contents(config);
+            if (ok) this._animateEnabled = JSON.parse(new TextDecoder().decode(bytes)).animation !== false;
+        } catch (_error) { /* optional configuration */ }
         this._state = 'available';
         this._color = '#8092ad';
         this._pulse = new St.Widget({style_class: 'oc-pulse', reactive: false});
@@ -63,15 +69,14 @@ export default class OpenClawDesktopPulse extends Extension {
             const [ok, bytes] = GLib.file_get_contents(FRAME);
             if (!ok) throw new Error('No frame');
             const frame = JSON.parse(new TextDecoder().decode(bytes));
-            if (Math.abs(Date.now() / 1000 - frame.updated_at) > 10) throw new Error('Stale frame');
-            this._state = frame.state === 'processing' ? 'processing' : 'available';
-            this._color = COLOR.test(frame.color) ? frame.color : '#8092ad';
-            const cue = typeof frame.cue === 'string' ? frame.cue.slice(0, 60) : 'OpenClaw';
-            this._label.set_text(`OpenClaw · ${cue}`);
+            const status = normalizeFrame(frame, Date.now() / 1000);
+            this._state = status.state;
+            this._color = status.color;
+            this._label.set_text(`OpenClaw · ${status.cue}`);
         } catch (_error) {
             this._state = 'available';
             this._color = '#8092ad';
-            this._label.set_text('OpenClaw · waiting');
+            this._label.set_text('OpenClaw · stale or missing activity');
         }
         for (const ring of this._rings) ring.set_style(`border-color: ${this._color};`);
         this._label.set_style(`color: ${this._color};`);
@@ -79,11 +84,10 @@ export default class OpenClawDesktopPulse extends Extension {
 
     _animate() {
         this._phase += 0.09;
-        const activity = this._state === 'processing' ? 1 : 0.3;
         this._rings.forEach((ring, index) => {
-            const wave = (Math.sin(this._phase - index * 0.7) + 1) / 2;
-            ring.set_scale(0.985 + wave * 0.05 * activity, 0.985 + wave * 0.05 * activity);
-            ring.set_opacity(Math.round(32 + wave * 110 * activity));
+            const visual = ringVisual(this._phase, index, this._state === 'processing', this._animateEnabled);
+            ring.set_scale(visual.scale, visual.scale);
+            ring.set_opacity(visual.opacity);
         });
     }
 }
